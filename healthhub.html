@@ -1,0 +1,1085 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>HealthHub Mobile Dashboard</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                    },
+                }
+            }
+        }
+    </script>
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        // FIX: Added getDocs, writeBatch, getDoc, and setDoc to the imports
+        import { getFirestore, doc, collection, query, onSnapshot, addDoc, deleteDoc, updateDoc, writeBatch, getDocs, getDoc, setDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // IMPORTANT: Global variables provided by the canvas environment
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        setLogLevel('debug'); // Enable Firestore logging
+
+        let db, auth, userId = null;
+        let isAuthReady = false;
+
+        // --- Data State ---
+        let state = {
+            activeTab: 'dashboard', 
+            appointments: [],
+            goals: [],
+            dietLogs: [],
+            gymLogs: [],
+            displayName: 'HealthHub User', // New state for display name
+            bmiUnit: 'metric', // NEW: Unit for BMI calculator ('metric' or 'imperial')
+        };
+
+        const LAB_RESULTS_DATA = {
+            date: '2025-10-25',
+            doctor: 'Dr. Emily Carter',
+            tests: [
+                { name: 'Hemoglobin (g/dL)', result: 14.5, range: '12.0 - 16.0', status: 'Normal' },
+                { name: 'Total Cholesterol (mg/dL)', result: 215, range: 'Below 200', status: 'High' },
+                { name: 'Glucose (mg/dL)', result: 92, range: '70 - 99', status: 'Normal' },
+                { name: 'Vitamin D (ng/mL)', result: 22, range: '30 - 50', status: 'Low' },
+            ]
+        };
+
+        // --- Icon Definitions (Lucide SVG equivalent) ---
+        const icons = {
+            Dashboard: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></svg>`,
+            Appointments: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/><path d="M12 15h.01"/><path d="M16 15h.01"/></svg>`,
+            LabResults: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><path d="M9 13v6h3"/></svg>`,
+            Goals: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M10 13l2 2l4-4"/></svg>`,
+            BMICalculator: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="3"/><path d="M12 22v-3"/><path d="M18 19v-2"/><path d="M6 19v-2"/><path d="M10 16h4"/><path d="M10 12h4"/><path d="M9 15h6"/><path d="M12 9v3"/></svg>`,
+            DietTracker: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h18"/><path d="M3 6h18"/><path d="M3 18h18"/></svg>`,
+            GymTracker: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.4 12c.7-2.3 2.1-4.6 3.7-6.2c1.6-1.6 3.9-3 6.2-3.7"/><path d="M9.6 12c-.7 2.3-2.1 4.6-3.7 6.2c-1.6 1.6-3.9 3-6.2 3.7"/><path d="M12 9.6c2.3-.7 4.6-2.1 6.2-3.7c1.6-1.6 3-3.9 3.7-6.2"/><path d="M12 14.4c-2.3.7-4.6 2.1-6.2 3.7c-1.6 1.6-3 3.9-3.7 6.2"/></svg>`,
+            ArrowRight: `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5l7 7-7 7"/></svg>`,
+            User: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`
+        };
+
+        // --- Firebase Initialization and Authentication ---
+        
+        async function fetchUserProfile() {
+            if (!userId) return;
+            // Document path: /artifacts/{appId}/users/{userId}/user_profile/data
+            const profileDocRef = doc(db, `artifacts/${appId}/users/${userId}/user_profile/data`);
+            try {
+                const profileSnap = await getDoc(profileDocRef);
+                if (profileSnap.exists()) {
+                    state.displayName = profileSnap.data().displayName || 'HealthHub User';
+                } else {
+                    // Set a default name if it doesn't exist
+                    await setDoc(profileDocRef, { displayName: state.displayName, createdAt: new Date().toISOString() });
+                }
+            } catch (e) {
+                console.error("Error fetching user profile:", e);
+            }
+            renderApp(); // Rerender app to update header/profile name
+        }
+
+
+        function initFirebase() {
+            if (Object.keys(firebaseConfig).length === 0) {
+                document.getElementById('content').innerHTML = '<div class="p-8 text-red-600 font-bold">Error: Firebase configuration is missing. Data persistence will not work.</div>';
+                return;
+            }
+
+            const app = initializeApp(firebaseConfig);
+            db = getFirestore(app);
+            auth = getAuth(app);
+
+            onAuthStateChanged(auth, async (user) => {
+                if (user) {
+                    userId = user.uid;
+                    isAuthReady = true;
+                    await fetchUserProfile(); // Fetch profile on auth ready
+                    setupRealtimeListeners();
+                    setupInitialGoals();
+                } else {
+                    try {
+                        if (initialAuthToken) {
+                            await signInWithCustomToken(auth, initialAuthToken);
+                        } else {
+                            await signInAnonymously(auth);
+                        }
+                    } catch (error) {
+                        console.error("Authentication failed:", error);
+                        isAuthReady = true;
+                    }
+                }
+            });
+        }
+
+        // --- Firestore Utilities ---
+
+        function getUserCollection(collectionName) {
+            return collection(db, `artifacts/${appId}/users/${userId}/${collectionName}`);
+        }
+
+        function setupRealtimeListeners() {
+            // Appointments Listener
+            onSnapshot(query(getUserCollection('appointments')), (snapshot) => {
+                state.appointments = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }))
+                    .sort((a, b) => new Date(a.date + ' ' + a.time) - new Date(b.date + ' ' + b.time));
+                renderContent();
+            }, (error) => console.error("Error fetching appointments:", error));
+
+            // Goals Listener
+            onSnapshot(query(getUserCollection('goals')), (snapshot) => {
+                state.goals = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                renderContent();
+            }, (error) => console.error("Error fetching goals:", error));
+
+            // Diet Logs Listener
+            onSnapshot(query(getUserCollection('diet_logs')), (snapshot) => {
+                state.dietLogs = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }))
+                    .sort((a, b) => new Date(b.date) - new Date(a.date));
+                renderContent();
+            }, (error) => console.error("Error fetching diet logs:", error));
+
+            // Gym Logs Listener
+            onSnapshot(query(getUserCollection('gym_logs')), (snapshot) => {
+                state.gymLogs = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }))
+                    .sort((a, b) => new Date(b.date) - new Date(a.date));
+                renderContent();
+            }, (error) => console.error("Error fetching gym logs:", error));
+        }
+
+        async function setupInitialGoals() {
+            if (!userId) return;
+            // Check for initial goals only if the user is authenticated and ready
+            const goalsRef = getUserCollection('goals');
+            try {
+                const snapshot = await getDocs(goalsRef);
+
+                if (snapshot.empty) {
+                    const batch = writeBatch(db);
+
+                    const initialGoals = [
+                        { name: "Run 5K", target: "Complete a 5K race", type: "Fitness", status: "In Progress" },
+                        { name: "Eat 5 Servings of Veggies", target: "Daily minimum", type: "Diet", status: "Daily Target" },
+                        { name: "Lose 5 lbs", target: "Target weight loss", type: "Weight", status: "Pending" },
+                        { name: "Meditate 10 mins", target: "Daily mental wellness", type: "Mental", status: "In Progress" },
+                    ];
+
+                    initialGoals.forEach((goal) => {
+                        batch.set(doc(goalsRef), goal);
+                    });
+
+                    await batch.commit();
+                }
+            } catch (e) {
+                console.error("Error setting up initial goals:", e);
+            }
+        }
+
+        // --- UI Logic and Handlers ---
+
+        function setActiveTab(tab) {
+            state.activeTab = tab;
+            renderContent();
+        }
+        
+        // NEW: Unit selector for BMI
+        function setActiveBMIUnit(unit) {
+            state.bmiUnit = unit;
+            renderContent(); // Re-render the calculator tab
+        }
+
+        function getStatusColor(status) {
+            switch (status) {
+                case 'Confirmed':
+                case 'Completed':
+                case 'Normal':
+                case 'Achieved':
+                    return 'bg-green-100 text-green-700';
+                case 'Pending':
+                case 'In Progress':
+                case 'Daily Target':
+                    return 'bg-blue-100 text-blue-700';
+                case 'Cancellation Requested': 
+                case 'High':
+                case 'Low':
+                    return 'bg-red-100 text-red-700';
+                default:
+                    return 'bg-gray-100 text-gray-700';
+            }
+        }
+        
+        async function updateDisplayName() {
+            const nameInput = document.getElementById('display-name-input');
+            
+            if (!nameInput) {
+                showMessage("A form error occurred. Please try again.", 'error');
+                return;
+            }
+
+            const newName = nameInput.value.trim();
+            if (!newName) {
+                showMessage("Display name cannot be empty.", 'error');
+                return;
+            }
+
+            try {
+                const profileDocRef = doc(db, `artifacts/${appId}/users/${userId}/user_profile/data`);
+                await setDoc(profileDocRef, { displayName: newName }, { merge: true });
+                state.displayName = newName;
+                showMessage("Display name updated successfully!", 'success');
+                renderApp(); // Re-render the entire app to update the header and profile
+            } catch (e) {
+                console.error("Error updating display name:", e);
+                showMessage("Failed to update display name.", 'error');
+            }
+        }
+        
+        async function addGoal() {
+            const nameInput = document.getElementById('goal-name');
+            const targetInput = document.getElementById('goal-target');
+            const typeInput = document.getElementById('goal-type');
+
+            if (!nameInput || !targetInput || !typeInput) {
+                showMessage("A form error occurred. Please try again.", 'error');
+                return;
+            }
+
+            const name = nameInput.value;
+            const target = targetInput.value;
+            const type = typeInput.value;
+
+            if (!name || !target || !type) {
+                showMessage("Please fill out all goal fields.", 'error');
+                return;
+            }
+
+            try {
+                await addDoc(getUserCollection('goals'), {
+                    name, target, type, status: 'Pending', createdAt: new Date().toISOString()
+                });
+                showMessage("New goal successfully added!", 'success');
+                document.getElementById('goal-form').reset();
+            } catch (e) {
+                console.error("Error adding goal: ", e);
+                showMessage("Failed to add goal.", 'error');
+            }
+        }
+
+
+        // --- Feature Handlers (Appointment, Goals, BMI, Diet, Gym) are unchanged for simplicity ---
+
+        async function addAppointment() {
+            const dateInput = document.getElementById('appt-date');
+            const timeInput = document.getElementById('appt-time');
+            const doctorInput = document.getElementById('appt-doctor');
+            const reasonInput = document.getElementById('appt-reason');
+            
+            if (!dateInput || !timeInput || !doctorInput || !reasonInput) {
+                showMessage("A form error occurred. Please try again.", 'error');
+                return;
+            }
+
+            const date = dateInput.value;
+            const time = timeInput.value;
+            const doctor = doctorInput.value;
+            const reason = reasonInput.value;
+
+            if (!date || !time || !doctor || !reason) {
+                showMessage("Please fill out all appointment fields.", 'error');
+                return;
+            }
+
+            try {
+                await addDoc(getUserCollection('appointments'), {
+                    date, time, doctor, reason, status: 'Confirmed', createdAt: new Date().toISOString()
+                });
+                showMessage("Appointment successfully booked!", 'success');
+                document.getElementById('appt-form').reset();
+            } catch (e) {
+                console.error("Error adding document: ", e);
+                showMessage("Failed to book appointment.", 'error');
+            }
+        }
+
+        async function requestCancel(id) {
+            try {
+                const appointmentRef = doc(getUserCollection('appointments'), id);
+                await updateDoc(appointmentRef, { status: 'Cancellation Requested' });
+                showMessage("Cancellation request sent.", 'success');
+            } catch (e) {
+                console.error("Error requesting cancellation: ", e);
+                showMessage("Failed to request cancellation.", 'error');
+            }
+        }
+
+        async function toggleGoalStatus(id, currentStatus) {
+            const newStatus = currentStatus === 'Achieved' ? 'In Progress' : 'Achieved';
+            try {
+                const goalRef = doc(getUserCollection('goals'), id);
+                await updateDoc(goalRef, { status: newStatus });
+            } catch (e) {
+                console.error("Error updating goal status:", e);
+            }
+        }
+
+        async function deleteGoal(id) {
+            try {
+                await deleteDoc(doc(getUserCollection('goals'), id));
+            } catch (e) {
+                console.error("Error deleting goal:", e);
+            }
+        }
+
+        async function logDiet() {
+            const dateInput = document.getElementById('diet-date');
+            const mealInput = document.getElementById('diet-meal');
+            const caloriesInput = document.getElementById('diet-calories');
+            const notesInput = document.getElementById('diet-notes');
+            
+            // FIX: The original error was that notesInput was null because the HTML field was missing.
+            // The check below correctly identifies the missing element.
+            if (!dateInput || !mealInput || !caloriesInput || !notesInput) {
+                showMessage("A form error occurred. Please try again.", 'error');
+                return;
+            }
+
+            const date = dateInput.value;
+            const meal = mealInput.value;
+            const calories = parseInt(caloriesInput.value);
+            const notes = notesInput.value;
+
+            if (!date || !meal || isNaN(calories) || calories <= 0) {
+                showMessage("Please ensure date, meal, and valid calories are entered.", 'error');
+                return;
+            }
+
+            try {
+                await addDoc(getUserCollection('diet_logs'), {
+                    date, meal, calories, notes, loggedAt: new Date().toISOString()
+                });
+                showMessage("Diet log saved!", 'success');
+                document.getElementById('diet-form').reset();
+            } catch (e) {
+                console.error("Error adding diet log:", e);
+                showMessage("Failed to save diet log.", 'error');
+            }
+        }
+
+        async function logGym() {
+            const dateInput = document.getElementById('gym-date');
+            const workoutInput = document.getElementById('gym-workout');
+            const durationInput = document.getElementById('gym-duration');
+            const intensityInput = document.getElementById('gym-intensity');
+            
+            if (!dateInput || !workoutInput || !durationInput || !intensityInput) {
+                showMessage("A form error occurred. Please try again.", 'error');
+                return;
+            }
+
+            const date = dateInput.value;
+            const workout = workoutInput.value;
+            const duration = parseInt(durationInput.value);
+            const intensity = intensityInput.value;
+
+            if (!date || !workout || isNaN(duration) || duration <= 0) {
+                showMessage("Please ensure date, workout, and valid duration are entered.", 'error');
+                return;
+            }
+
+            try {
+                await addDoc(getUserCollection('gym_logs'), {
+                    date, workout, duration_min: duration, intensity, loggedAt: new Date().toISOString()
+                });
+                showMessage("Gym session logged!", 'success');
+                document.getElementById('gym-form').reset();
+            } catch (e) {
+                console.error("Error adding gym log:", e);
+                showMessage("Failed to save gym log.", 'error');
+            }
+        }
+
+        function calculateBMI() {
+            const resultDiv = document.getElementById('bmi-result');
+            let weight, heightMeters;
+            const unit = state.bmiUnit;
+
+            if (!resultDiv) return;
+            
+            if (unit === 'metric') {
+                const weightInput = document.getElementById('bmi-weight-metric');
+                const heightInput = document.getElementById('bmi-height-metric');
+                if (!weightInput || !heightInput) return;
+
+                weight = parseFloat(weightInput.value); // kg
+                const heightCm = parseFloat(heightInput.value); // cm
+
+                if (isNaN(weight) || isNaN(heightCm) || weight <= 0 || heightCm <= 0) {
+                    resultDiv.innerHTML = '<p class="text-red-500 font-semibold">Please enter valid weight (kg) and height (cm).</p>';
+                    return;
+                }
+
+                heightMeters = heightCm / 100;
+
+            } else { // imperial
+                const weightInput = document.getElementById('bmi-weight-imperial');
+                const heightFtInput = document.getElementById('bmi-height-ft');
+                const heightInInput = document.getElementById('bmi-height-in');
+
+                if (!weightInput || !heightFtInput || !heightInInput) return;
+
+                const weightLbs = parseFloat(weightInput.value); // lbs
+                const heightFt = parseFloat(heightFtInput.value); // feet
+                const heightIn = parseFloat(heightInInput.value); // inches
+
+                if (isNaN(weightLbs) || isNaN(heightFt) || isNaN(heightIn) || weightLbs <= 0) {
+                     resultDiv.innerHTML = '<p class="text-red-500 font-semibold">Please enter valid weight (lbs) and height (ft/in).</p>';
+                     return;
+                }
+
+                // Convert Imperial to Metric
+                weight = weightLbs * 0.453592; // lbs to kg
+                const totalHeightInches = (heightFt * 12) + heightIn; // total inches
+                
+                if (totalHeightInches <= 0) {
+                     resultDiv.innerHTML = '<p class="text-red-500 font-semibold">Height must be greater than zero.</p>';
+                     return;
+                }
+
+                heightMeters = totalHeightInches * 0.0254; // inches to meters
+            }
+
+            // Core BMI Calculation: BMI = kg / m²
+            const bmi = weight / (heightMeters * heightMeters);
+            const roundedBMI = bmi.toFixed(2);
+            let category = '';
+            let color = '';
+
+            if (bmi < 18.5) {
+                category = 'Underweight';
+                color = 'text-yellow-600';
+            } else if (bmi >= 18.5 && bmi < 24.9) {
+                category = 'Normal weight';
+                color = 'text-green-600';
+            } else if (bmi >= 25 && bmi < 29.9) {
+                category = 'Overweight';
+                color = 'text-orange-600';
+            } else {
+                category = 'Obesity';
+                color = 'text-red-600';
+            }
+
+            resultDiv.innerHTML = `
+                <p class="mt-4 text-xl font-bold">Your BMI: <span class="${color}">${roundedBMI}</span></p>
+                <p class="text-lg ${color}">${category}</p>
+                <div class="mt-2 text-sm text-gray-600">
+                    <p>Underweight: < 18.5</p>
+                    <p>Normal weight: 18.5–24.9</p>
+                    <p>Overweight: 25.0–29.9</p>
+                    <p>Obesity: ≥ 30.0</p>
+                </div>
+            `;
+        }
+
+        // --- Message Display ---
+
+        function showMessage(message, type) {
+            const container = document.getElementById('message-container');
+            const color = type === 'success' ? 'bg-green-500' : 'bg-red-500';
+
+            const toast = document.createElement('div');
+            toast.className = `p-3 rounded-lg text-white font-semibold shadow-lg transition-opacity duration-300 ${color}`;
+            toast.textContent = message;
+
+            container.appendChild(toast);
+            setTimeout(() => {
+                toast.classList.add('opacity-0');
+                toast.addEventListener('transitionend', () => toast.remove());
+            }, 3000);
+        }
+
+        // --- Rendering ---
+
+        function renderDashboard() {
+            // Placeholder: Check if the user needs to review lab results
+            const nextStepNeeded = LAB_RESULTS_DATA.tests.some(t => t.status !== 'Normal');
+
+            const dashboardTiles = [
+                { id: 'appointments', name: 'Appointments', description: 'Book or manage visits.', icon: icons.Appointments },
+                { id: 'lab_results', name: 'Lab Results', description: 'View latest reports.', icon: icons.LabResults },
+                { id: 'goals', name: 'My Goals', description: 'Track fitness and diet.', icon: icons.Goals },
+                { id: 'bmi_calculator', name: 'BMI Calculator', description: 'Check your body mass index.', icon: icons.BMICalculator },
+                { id: 'diet_tracker', name: 'Diet Tracker', description: 'Log meals and calories.', icon: icons.DietTracker },
+                { id: 'gym_tracker', name: 'Gym Tracker', description: 'Record your workouts.', icon: icons.GymTracker },
+            ];
+            
+            const firstName = state.displayName.split(' ')[0] || 'User';
+
+            return `
+                <div class="space-y-6">
+                    <!-- Welcome Header -->
+                    <h2 class="text-2xl font-bold text-gray-900 mt-4">Welcome Back, ${firstName}!</h2>
+
+                    <!-- Your Next Step Card (Matches Prototype) -->
+                    ${nextStepNeeded ? `
+                        <div class="bg-green-50 p-4 rounded-xl shadow-md border-l-4 border-green-600 flex justify-between items-center">
+                            <div>
+                                <h3 class="text-lg font-semibold text-green-700">Your Next Step</h3>
+                                <p class="text-sm text-green-800">Review your recent check-up results.</p>
+                            </div>
+                            <button onclick="setActiveTab('lab_results')" class="bg-green-600 text-white text-sm font-medium py-2 px-4 rounded-full shadow-lg hover:bg-green-700 transition duration-150">
+                                View Results
+                            </button>
+                        </div>
+                    ` : ''}
+
+
+                    <!-- Feature Tiles Grid -->
+                    <div class="grid grid-cols-2 gap-4">
+                        ${dashboardTiles.map(tile => `
+                            <button onclick="setActiveTab('${tile.id}')" class="p-4 bg-white rounded-xl shadow-lg border border-gray-100 hover:border-indigo-400 hover:shadow-xl transition duration-200 text-left h-36 flex flex-col justify-between">
+                                <div class="text-indigo-600 mb-2 w-8 h-8">${tile.icon}</div>
+                                <div>
+                                    <p class="font-semibold text-gray-800">${tile.name}</p>
+                                    <p class="text-xs text-gray-500 mt-1">${tile.description}</p>
+                                </div>
+                            </button>
+                        `).join('')}
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderAppointments() {
+             return `
+                <div class="space-y-6">
+                    <h2 class="text-2xl font-bold text-indigo-700">Appointments</h2>
+                    <div class="bg-white p-6 rounded-xl shadow-lg">
+                        <h3 class="text-xl font-semibold mb-4 text-indigo-700">Book New Appointment</h3>
+                        <form id="appt-form" class="grid grid-cols-1 gap-4">
+                            <div>
+                                <label for="appt-date" class="block text-sm font-medium text-gray-700">Date</label>
+                                <input type="date" id="appt-date" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2 border">
+                            </div>
+                            <div>
+                                <label for="appt-time" class="block text-sm font-medium text-gray-700">Time</label>
+                                <input type="time" id="appt-time" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2 border">
+                            </div>
+                            <div>
+                                <label for="appt-doctor" class="block text-sm font-medium text-gray-700">Doctor/Specialist</label>
+                                <input type="text" id="appt-doctor" placeholder="e.g., Dr. Jane Smith (Cardiology)" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2 border">
+                            </div>
+                            <div>
+                                <label for="appt-reason" class="block text-sm font-medium text-gray-700">Reason for Visit</label>
+                                <textarea id="appt-reason" rows="2" placeholder="Briefly describe the reason for your visit..." class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2 border"></textarea>
+                            </div>
+                            <div>
+                                <button type="button" onclick="addAppointment()" class="w-full bg-indigo-600 text-white py-2 px-4 rounded-lg hover:bg-indigo-700 transition duration-150 shadow-md">
+                                    Confirm Booking
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+
+                    <div class="bg-white p-6 rounded-xl shadow-lg">
+                        <h3 class="text-xl font-semibold mb-4 text-indigo-700">Upcoming Appointments (${state.appointments.length})</h3>
+                        ${state.appointments.length === 0 ? '<p class="text-gray-500">No upcoming appointments.</p>' : ''}
+                        <div class="space-y-3">
+                            ${state.appointments.map(appt => `
+                                <div class="p-4 border rounded-lg flex items-center justify-between shadow-sm hover:shadow-md transition duration-150">
+                                    <div>
+                                        <p class="font-bold text-gray-800">${appt.doctor}</p>
+                                        <p class="text-sm text-gray-500">${new Date(appt.date).toLocaleDateString()} at ${appt.time}</p>
+                                        <span class="text-xs font-medium px-2 py-0.5 rounded-full ${getStatusColor(appt.status)}">${appt.status}</span>
+                                    </div>
+                                    <div class="flex space-x-2">
+                                        ${appt.status === 'Confirmed' ?
+                                            `<button onclick="requestCancel('${appt.id}')" class="text-sm text-red-600 hover:text-red-800 font-medium p-2 rounded-full hover:bg-red-50 transition duration-150">
+                                                Cancel Request
+                                            </button>`
+                                            : `<span class="text-sm text-gray-500 p-2">Request Sent</span>`
+                                        }
+                                    </div>
+                                </div>
+                            `).join('')}
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderLabResults() {
+            const resultItems = LAB_RESULTS_DATA.tests.map(test => {
+                let statusClass = getStatusColor(test.status);
+                if (test.status === 'High' || test.status === 'Low' || test.status === 'Normal') {
+                    statusClass = test.status === 'Normal' ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700';
+                }
+
+                return `
+                    <li class="p-4 bg-gray-50 rounded-lg flex justify-between items-center shadow-sm">
+                        <div class="font-medium text-gray-800">${test.name}</div>
+                        <div class="text-right">
+                            <p class="font-bold">${test.result} <span class="text-sm text-gray-500">(${test.range})</span></p>
+                            <span class="text-xs font-medium px-2 py-0.5 rounded-full ${statusClass}">${test.status}</span>
+                        </div>
+                    </li>
+                `;
+            }).join('');
+
+            return `
+                <div class="space-y-6">
+                    <h2 class="text-2xl font-bold text-indigo-700">Lab Results</h2>
+                    <div class="bg-white p-6 rounded-xl shadow-lg">
+                        <h3 class="text-xl font-bold mb-4 text-indigo-700">Latest Blood Test Results (Placeholder)</h3>
+                        <p class="text-sm text-gray-500 mb-4">Results Date: ${LAB_RESULTS_DATA.date} | Ordering Doctor: ${LAB_RESULTS_DATA.doctor}</p>
+
+                        <div class="p-4 border border-indigo-200 bg-indigo-50 rounded-lg">
+                            <p class="text-lg font-semibold text-indigo-800">Key Summary</p>
+                            <p class="text-sm text-gray-700 mt-1">Your results indicate a **High Total Cholesterol** and **Low Vitamin D** level, requiring follow-up with your doctor. Hemoglobin and Glucose levels are within the normal range.</p>
+                        </div>
+
+                        <ul class="mt-6 space-y-3">
+                            <li class="p-2 border-b font-bold text-gray-700 flex justify-between">
+                                <span>Test Name (Unit)</span>
+                                <span>Result (Ref. Range)</span>
+                            </li>
+                            ${resultItems}
+                        </ul>
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderGoals() {
+            const goals = state.goals;
+
+            const renderGoalList = (goals) => {
+                return goals.length === 0 ?
+                    '<p class="text-gray-500 italic p-4 border border-dashed rounded-lg text-center">No goals set for this category.</p>' :
+                    goals.map(goal => `
+                        <div class="p-4 border rounded-xl flex justify-between items-center shadow-sm ${goal.status === 'Achieved' ? 'border-green-300 bg-green-50' : 'bg-white'}">
+                            <div>
+                                <p class="font-bold text-gray-800">${goal.name}</p>
+                                <p class="text-sm text-gray-500">${goal.target}</p>
+                                <span class="text-xs font-medium px-2 py-0.5 rounded-full ${getStatusColor(goal.status)}">${goal.status}</span>
+                            </div>
+                            <div class="flex space-x-2">
+                                <button onclick="toggleGoalStatus('${goal.id}', '${goal.status}')" class="text-sm text-indigo-600 hover:text-indigo-800 p-2 rounded-full hover:bg-indigo-50 transition duration-150">
+                                    ${goal.status === 'Achieved' ? 'In Progress' : 'Achieved'}
+                                </button>
+                                <button onclick="deleteGoal('${goal.id}')" class="text-sm text-red-600 hover:text-red-800 p-2 rounded-full hover:bg-red-50 transition duration-150">
+                                    Delete
+                                </button>
+                            </div>
+                        </div>
+                    `).join('');
+            };
+
+            return `
+                <div class="space-y-6">
+                    <h2 class="text-2xl font-bold text-indigo-700">My Goals</h2>
+
+                    <!-- New Goal Form -->
+                    <div class="bg-white p-6 rounded-xl shadow-lg">
+                        <h3 class="text-xl font-semibold mb-4 text-indigo-700">Set a New Goal</h3>
+                        <form id="goal-form" class="grid grid-cols-1 gap-4">
+                            <div>
+                                <label for="goal-name" class="block text-sm font-medium text-gray-700">Goal Name</label>
+                                <input type="text" id="goal-name" placeholder="e.g., Run 5K" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2 border">
+                            </div>
+                            <div>
+                                <label for="goal-target" class="block text-sm font-medium text-gray-700">Target/Milestone</label>
+                                <input type="text" id="goal-target" placeholder="e.g., Complete a 5K race without stopping" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2 border">
+                            </div>
+                            <div>
+                                <label for="goal-type" class="block text-sm font-medium text-gray-700">Category</label>
+                                <select id="goal-type" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2 border">
+                                    <option value="Fitness">Fitness</option>
+                                    <option value="Diet">Diet</option>
+                                    <option value="Weight">Weight</option>
+                                    <option value="Mental">Mental Wellness</option>
+                                    <option value="Health">General Health</option>
+                                </select>
+                            </div>
+                            <div>
+                                <button type="button" onclick="addGoal()" class="w-full bg-indigo-600 text-white py-2 px-4 rounded-lg hover:bg-indigo-700 transition duration-150 shadow-md">
+                                    Add Goal
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+
+                    <!-- Current Goals List -->
+                    <div class="bg-white p-6 rounded-xl shadow-lg">
+                        <h3 class="text-xl font-semibold mb-4 text-indigo-700">Current Health Goals (${goals.length})</h3>
+                        <div class="space-y-3">
+                            ${renderGoalList(goals)}
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderBMICalculator() {
+            const isMetric = state.bmiUnit === 'metric';
+
+            const metricInputs = `
+                <div class="space-y-4">
+                    <div>
+                        <label for="bmi-weight-metric" class="block text-sm font-medium text-gray-700">Weight (kg)</label>
+                        <input type="number" id="bmi-weight-metric" placeholder="e.g., 70" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2 border" min="1">
+                    </div>
+                    <div>
+                        <label for="bmi-height-metric" class="block text-sm font-medium text-gray-700">Height (cm)</label>
+                        <input type="number" id="bmi-height-metric" placeholder="e.g., 175" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2 border" min="1">
+                    </div>
+                </div>
+            `;
+
+            const imperialInputs = `
+                <div class="space-y-4">
+                    <div>
+                        <label for="bmi-weight-imperial" class="block text-sm font-medium text-gray-700">Weight (lbs)</label>
+                        <input type="number" id="bmi-weight-imperial" placeholder="e.g., 154" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2 border" min="1">
+                    </div>
+                    <div class="flex space-x-2">
+                        <div class="flex-1">
+                            <label for="bmi-height-ft" class="block text-sm font-medium text-gray-700">Height (ft)</label>
+                            <input type="number" id="bmi-height-ft" placeholder="e.g., 5" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2 border" min="0">
+                        </div>
+                        <div class="flex-1">
+                            <label for="bmi-height-in" class="block text-sm font-medium text-gray-700">Height (in)</label>
+                            <input type="number" id="bmi-height-in" placeholder="e.g., 9" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2 border" min="0" max="11">
+                        </div>
+                    </div>
+                </div>
+            `;
+
+            return `
+                <div class="max-w-md mx-auto bg-white p-6 rounded-xl shadow-lg">
+                    <h2 class="text-2xl font-bold mb-4 text-indigo-700 text-center">BMI Calculator</h2>
+                    
+                    <!-- Unit Toggle -->
+                    <div class="flex justify-center mb-6">
+                        <div class="inline-flex rounded-lg shadow-sm border border-indigo-200">
+                            <button onclick="setActiveBMIUnit('metric')"
+                                class="px-4 py-2 text-sm font-medium rounded-l-lg transition duration-150 ${isMetric ? 'bg-indigo-600 text-white' : 'bg-gray-100 text-gray-700 hover:bg-indigo-50'}">
+                                Metric (kg/cm)
+                            </button>
+                            <button onclick="setActiveBMIUnit('imperial')"
+                                class="px-4 py-2 text-sm font-medium rounded-r-lg transition duration-150 ${!isMetric ? 'bg-indigo-600 text-white' : 'bg-gray-100 text-gray-700 hover:bg-indigo-50'}">
+                                Imperial (lbs/ft/in)
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Input Fields -->
+                    ${isMetric ? metricInputs : imperialInputs}
+
+                    <button onclick="calculateBMI()" class="w-full bg-indigo-600 text-white py-2 px-4 rounded-lg hover:bg-indigo-700 transition duration-150 shadow-md mt-6">
+                        Calculate BMI
+                    </button>
+
+                    <div id="bmi-result" class="mt-6 text-center p-4 border rounded-xl bg-indigo-50 border-indigo-200">
+                        <p class="text-gray-500">Enter your metrics to calculate.</p>
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderDietTracker() {
+            const totalCalories = state.dietLogs.reduce((sum, log) => sum + log.calories, 0);
+
+            return `
+                <div class="space-y-6">
+                    <h2 class="text-2xl font-bold text-indigo-700">Diet Tracker</h2>
+                    <div class="bg-white p-6 rounded-xl shadow-lg">
+                        <h3 class="text-xl font-semibold mb-4 text-indigo-700">Log Your Meal</h3>
+                        <form id="diet-form" class="grid grid-cols-1 gap-4">
+                            <div>
+                                <label for="diet-date" class="block text-sm font-medium text-gray-700">Date</label>
+                                <input type="date" id="diet-date" value="${new Date().toISOString().substring(0, 10)}" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2 border">
+                            </div>
+                            <div>
+                                <label for="diet-meal" class="block text-sm font-medium text-gray-700">Meal/Food Item</label>
+                                <input type="text" id="diet-meal" placeholder="e.g., Chicken Salad for Lunch" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2 border">
+                            </div>
+                            <div>
+                                <label for="diet-calories" class="block text-sm font-medium text-gray-700">Calories (kcal)</label>
+                                <input type="number" id="diet-calories" placeholder="e.g., 450" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2 border" min="1">
+                            </div>
+                            <!-- FIX: Added the missing Notes textarea field -->
+                            <div>
+                                <label for="diet-notes" class="block text-sm font-medium text-gray-700">Notes (Optional)</label>
+                                <textarea id="diet-notes" rows="2" placeholder="e.g., High protein meal" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2 border"></textarea>
+                            </div>
+                            <div>
+                                <button type="button" onclick="logDiet()" class="w-full bg-indigo-600 text-white py-2 px-4 rounded-lg hover:bg-indigo-700 transition duration-150 shadow-md">
+                                    Log Meal
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+
+                    <div class="bg-white p-6 rounded-xl shadow-lg">
+                        <h3 class="text-xl font-semibold mb-4 text-indigo-700">Diet Log History</h3>
+                        <p class="mb-4 text-lg font-bold">Total Calories Logged: <span class="text-indigo-600">${totalCalories.toLocaleString()} kcal</span></p>
+
+                        ${state.dietLogs.length === 0 ? '<p class="text-gray-500">Start logging your meals above!</p>' : ''}
+                        <div class="space-y-3 max-h-96 overflow-y-auto">
+                            ${state.dietLogs.map(log => `
+                                <div class="p-3 border rounded-lg flex justify-between items-center shadow-sm bg-gray-50">
+                                    <div>
+                                        <p class="font-bold text-gray-800">${log.meal}</p>
+                                        <p class="text-sm text-gray-500">${new Date(log.date).toLocaleDateString()}</p>
+                                    </div>
+                                    <span class="text-lg font-bold text-indigo-600">${log.calories} kcal</span>
+                                </div>
+                            `).join('')}
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderGymTracker() {
+            const totalDuration = state.gymLogs.reduce((sum, log) => sum + log.duration_min, 0);
+
+            return `
+                <div class="space-y-6">
+                    <h2 class="text-2xl font-bold text-indigo-700">Gym Tracker</h2>
+                    <div class="bg-white p-6 rounded-xl shadow-lg">
+                        <h3 class="text-xl font-semibold mb-4 text-indigo-700">Log Your Workout</h3>
+                        <form id="gym-form" class="grid grid-cols-1 gap-4">
+                            <div>
+                                <label for="gym-date" class="block text-sm font-medium text-gray-700">Date</label>
+                                <input type="date" id="gym-date" value="${new Date().toISOString().substring(0, 10)}" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2 border">
+                            </div>
+                            <div>
+                                <label for="gym-workout" class="block text-sm font-medium text-gray-700">Workout Type</label>
+                                <input type="text" id="gym-workout" placeholder="e.g., Strength Training, 3-mile Run" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2 border">
+                            </div>
+                            <div>
+                                <label for="gym-duration" class="block text-sm font-medium text-gray-700">Duration (minutes)</label>
+                                <input type="number" id="gym-duration" placeholder="e.g., 60" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2 border" min="1">
+                            </div>
+                            <div>
+                                <label for="gym-intensity" class="block text-sm font-medium text-gray-700">Intensity</label>
+                                <select id="gym-intensity" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2 border">
+                                    <option value="Low">Low</option>
+                                    <option value="Moderate" selected>Moderate</option>
+                                    <option value="High">High</option>
+                                </select>
+                            </div>
+                            <div>
+                                <button type="button" onclick="logGym()" class="w-full bg-indigo-600 text-white py-2 px-4 rounded-lg hover:bg-indigo-700 transition duration-150 shadow-md">
+                                    Log Workout
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+
+                    <div class="bg-white p-6 rounded-xl shadow-lg">
+                        <h3 class="text-xl font-semibold mb-4 text-indigo-700">Gym Session History</h3>
+                        <p class="mb-4 text-lg font-bold">Total Duration Logged: <span class="text-indigo-600">${(totalDuration / 60).toFixed(1)} hours</span></p>
+
+                        ${state.gymLogs.length === 0 ? '<p class="text-gray-500">Start logging your workouts above!</p>' : ''}
+                        <div class="space-y-3 max-h-96 overflow-y-auto">
+                            ${state.gymLogs.map(log => `
+                                <div class="p-3 border rounded-lg flex justify-between items-center shadow-sm bg-gray-50">
+                                    <div>
+                                        <p class="font-bold text-gray-800">${log.workout}</p>
+                                        <p class="text-sm text-gray-500">${new Date(log.date).toLocaleDateString()} | Intensity: ${log.intensity}</p>
+                                    </div>
+                                    <span class="text-lg font-bold text-indigo-600">${log.duration_min} min</span>
+                                </div>
+                            `).join('')}
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderProfile() {
+            return `
+                <div class="space-y-6">
+                    <h2 class="text-2xl font-bold text-indigo-700">User Profile</h2>
+
+                    <!-- Display Name Card -->
+                    <div class="bg-white p-6 rounded-xl shadow-lg space-y-4">
+                        <h3 class="text-xl font-semibold text-indigo-700">Account Details</h3>
+
+                        <div class="flex items-center space-x-3 p-3 bg-indigo-50 rounded-lg">
+                            <div class="w-10 h-10 rounded-full bg-indigo-600 text-white flex items-center justify-center font-bold text-lg">
+                                ${state.displayName.charAt(0).toUpperCase()}
+                            </div>
+                            <div class="flex-1">
+                                <p class="text-lg font-bold text-gray-800">${state.displayName}</p>
+                                <p class="text-xs text-gray-500 break-all">User ID: ${userId || 'N/A'}</p>
+                            </div>
+                        </div>
+
+                        <div>
+                            <label for="display-name-input" class="block text-sm font-medium text-gray-700">Change Display Name</label>
+                            <input type="text" id="display-name-input" value="${state.displayName}" placeholder="Enter your full name" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2 border">
+                        </div>
+                        <button onclick="updateDisplayName()" class="w-full bg-green-600 text-white py-2 px-4 rounded-lg hover:bg-green-700 transition duration-150 shadow-md">
+                            Save Name
+                        </button>
+                    </div>
+
+                    <!-- Placeholder for Settings -->
+                    <div class="bg-white p-6 rounded-xl shadow-lg">
+                         <h3 class="text-xl font-semibold mb-4 text-indigo-700">Settings & Info</h3>
+                         <ul class="space-y-2">
+                            <li class="flex justify-between items-center py-2 border-b">
+                                <span class="text-gray-700">Notifications</span>
+                                <span class="text-indigo-600">On</span>
+                            </li>
+                            <li class="flex justify-between items-center py-2">
+                                <span class="text-gray-700">App ID</span>
+                                <span class="text-gray-500 text-xs break-all">${appId}</span>
+                            </li>
+                         </ul>
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderContent() {
+            const contentDiv = document.getElementById('content');
+            let html = '';
+
+            switch (state.activeTab) {
+                case 'dashboard': html = renderDashboard(); break;
+                case 'appointments': html = renderAppointments(); break;
+                case 'lab_results': html = renderLabResults(); break;
+                case 'goals': html = renderGoals(); break;
+                case 'bmi_calculator': html = renderBMICalculator(); break;
+                case 'diet_tracker': html = renderDietTracker(); break;
+                case 'gym_tracker': html = renderGymTracker(); break;
+                case 'profile': html = renderProfile(); break; // New profile case
+                default: html = '<div class="p-8 text-center text-gray-500">Select a feature from the navigation bar.</div>';
+            }
+
+            contentDiv.innerHTML = html;
+
+            // Reattach BMI calculator logic after DOM update
+            if (state.activeTab === 'bmi_calculator') {
+                // Attach listeners to update BMI automatically on input change
+                if (state.bmiUnit === 'metric') {
+                    document.getElementById('bmi-weight-metric')?.addEventListener('input', calculateBMI);
+                    document.getElementById('bmi-height-metric')?.addEventListener('input', calculateBMI);
+                } else { // imperial
+                    document.getElementById('bmi-weight-imperial')?.addEventListener('input', calculateBMI);
+                    document.getElementById('bmi-height-ft')?.addEventListener('input', calculateBMI);
+                    document.getElementById('bmi-height-in')?.addEventListener('input', calculateBMI);
+                }
+            }
+        }
+
+        function renderApp() {
+            // Define main bottom navigation items based on prototype/features
+            const bottomTabs = [
+                { id: 'dashboard', name: 'Home', icon: icons.Dashboard },
+                { id: 'diet_tracker', name: 'Track', icon: icons.DietTracker }, 
+                { id: 'lab_results', name: 'Results', icon: icons.LabResults },
+                { id: 'goals', name: 'Goals', icon: icons.Goals },
+                { id: 'profile', name: 'Profile', icon: icons.User }, // Added Profile Tab
+            ];
+
+            const navHtml = bottomTabs.map(tab => `
+                <button onclick="setActiveTab('${tab.id}')"
+                    class="flex flex-col items-center justify-center p-2 text-center flex-1 transition-colors duration-150
+                    ${state.activeTab === tab.id || (tab.id === 'diet_tracker' && state.activeTab === 'gym_tracker')
+                        ? 'text-indigo-600'
+                        : 'text-gray-500 hover:text-indigo-600'
+                    }">
+                    <div class="w-6 h-6">${tab.icon}</div>
+                    <span class="text-xs font-medium mt-1">${tab.name}</span>
+                </button>
+            `).join('');
+
+
+            document.getElementById('app-container').innerHTML = `
+                <header class="bg-white shadow-sm p-4 sticky top-0 z-10">
+                    <h1 class="text-2xl font-extrabold text-indigo-700">HealthHub</h1>
+                    <p class="text-sm text-gray-500">Quick overview for ${state.displayName}</p>
+                </header>
+
+                <main class="p-4 pb-24 overflow-y-auto">
+                    <div id="content">
+                        <!-- Content rendered here -->
+                    </div>
+                </main>
+
+                <!-- Fixed Bottom Navigation Bar (Mobile Style) -->
+                <nav class="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 shadow-2xl z-20">
+                    <div class="flex justify-around items-center h-16 max-w-xl mx-auto">
+                        ${navHtml}
+                    </div>
+                </nav>
+            `;
+
+            renderContent();
+        }
+
+        // --- Global Functions exposed to HTML ---
+        window.setActiveTab = setActiveTab;
+        window.addAppointment = addAppointment;
+        window.requestCancel = requestCancel;
+        window.toggleGoalStatus = toggleGoalStatus;
+        window.deleteGoal = deleteGoal;
+        window.calculateBMI = calculateBMI;
+        window.logDiet = logDiet;
+        window.logGym = logGym;
+        window.updateDisplayName = updateDisplayName;
+        window.addGoal = addGoal;
+        window.setActiveBMIUnit = setActiveBMIUnit; // Exposed new function for BMI unit toggle
+
+        // Initialize Application
+        window.onload = () => {
+            initFirebase();
+            renderApp();
+        };
+
+    </script>
+    <style>
+        body {
+            /* Restrict max width for mobile feel and center the app */
+            max-width: 600px;
+            margin-left: auto;
+            margin-right: auto;
+        }
+        main {
+            min-height: calc(100vh - 100px); /* Adjust height to accommodate header and footer */
+            overflow-y: auto;
+            /* Hide vertical scrollbar for a cleaner mobile feel if possible */
+            -ms-overflow-style: none;  /* IE and Edge */
+            scrollbar-width: none;  /* Firefox */
+        }
+        main::-webkit-scrollbar {
+            display: none; /* Chrome, Safari, Opera*/
+        }
+    </style>
+</head>
+<body class="bg-gray-50 min-h-screen font-sans">
+
+    <!-- Message container for toasts (top right, adjusted for mobile width) -->
+    <div id="message-container" class="fixed top-4 right-4 z-50 space-y-2 max-w-[calc(100vw-32px)]"></div>
+
+    <div id="app-container">
+        <!-- Content will be rendered here by JavaScript -->
+        <div class="p-8 text-center text-gray-500">Loading HealthHub...</div>
+    </div>
+
+</body>
+</html>
